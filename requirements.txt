@@ -1,4 +1,9 @@
-Flask
-Twilio
-OpenAI
-ngrok
+flask
+gunicorn
+celery
+redis
+psycopg2-binary
+openai
+twilio
+python-dotenv
+boto3
