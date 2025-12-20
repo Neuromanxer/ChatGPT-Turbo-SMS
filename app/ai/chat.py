@@ -102,3 +102,43 @@ def ask_openai(messages, business_id=None, request_id=None):
 
     logger.error({"event": "openai_failed", "request_id": request_id})
     return "Sorry, we had a temporary issue. Please try again later."
+import redis
+import time
+from functools import wraps
+from flask import jsonify
+r = redis.Redis.from_url(os.environ["REDIS_URL"])
+
+def openai_circuit_breaker(func):
+    @wraps(func)
+    def wrapper(user_id, *args, **kwargs):
+        key = f"openai_rate:{user_id}"
+        data = r.hgetall(key) or {}
+        now = time.time()
+
+        count = int(data.get("count", 0))
+        first_call = float(data.get("first_call", now))
+        blocked_until = float(data.get("blocked_until", 0))
+
+        if now < blocked_until:
+            return jsonify({"error": "Rate limit exceeded"}), 429
+
+        if now - first_call > 60:
+            count = 0
+            first_call = now
+
+        count += 1
+
+        if count > MAX_CALLS_PER_MINUTE:
+            blocked_until = now + COOLDOWN_SECONDS
+            r.hmset(key, {"count": count, "first_call": first_call, "blocked_until": blocked_until})
+            r.expire(key, COOLDOWN_SECONDS)
+            return jsonify({"error": f"Too many requests. Wait {COOLDOWN_SECONDS}s"}), 429
+
+        r.hmset(key, {"count": count, "first_call": first_call, "blocked_until": blocked_until})
+        r.expire(key, 60)
+        try:
+            return func(user_id, *args, **kwargs)
+        except Exception as e:
+            return jsonify({"error": "OpenAI request failed", "details": str(e)}), 500
+
+    return wrapper
